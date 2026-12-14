@@ -260,7 +260,7 @@ fn notifier_for(sink: &MailSink) -> Arc<Notifier> {
         credentials: None,
         from: "Statup <statup@status.test>".into(),
     };
-    Arc::new(Notifier::new(Duration::from_secs(5), Some(&smtp)).expect("notifier"))
+    Arc::new(Notifier::new(Duration::from_secs(5), Some(&smtp), None).expect("notifier"))
 }
 
 #[tokio::test]

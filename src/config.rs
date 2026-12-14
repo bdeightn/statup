@@ -78,6 +78,7 @@ pub struct Config {
     pub monitoring: bool,
     /// The mail server the email destinations send through, when set.
     pub smtp: Option<SmtpConfig>,
+    pub xmpp: Option<XmppConfig>,
 }
 
 /// How to reach the mail server. No `Debug`: it holds the password.
@@ -155,6 +156,7 @@ impl Config {
             monitoring: parse_env("MONITORING", true)?,
             smtp: smtp_from_env()?,
             database_url,
+            xmpp: xmpp_from_env()?,
         };
         config.validate()?;
         Ok(config)
@@ -389,6 +391,78 @@ fn parse_log_level(s: &str) -> Result<LevelFilter, ConfigError> {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum XmppAuth {
+    Bearer(String),
+    Basic(String, String),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct XmppConfig {
+    pub url: String,
+    pub auth: XmppAuth,
+}
+
+fn xmpp_from_env() -> Result<Option<XmppConfig>, ConfigError> {
+    let Some(raw_url) = non_empty_env("XMPP_BRIDGE_URL") else {
+        return Ok(None);
+    };
+    let parsed = reqwest::Url::parse(raw_url.trim())
+        .map_err(|_| invalid("XMPP_BRIDGE_URL", "must be a valid https:// URL"))?;
+    if parsed.scheme() != "https" || parsed.host_str().is_none() {
+        return Err(invalid("XMPP_BRIDGE_URL", "must use https://"));
+    }
+    if !parsed.username().is_empty() || parsed.password().is_some() {
+        return Err(invalid(
+            "XMPP_BRIDGE_URL",
+            "put credentials in XMPP_TOKEN or XMPP_USERNAME and XMPP_PASSWORD",
+        ));
+    }
+    if parsed.query().is_some() || parsed.fragment().is_some() {
+        return Err(invalid(
+            "XMPP_BRIDGE_URL",
+            "must not contain a query string or fragment",
+        ));
+    }
+
+    let token = non_empty_env("XMPP_TOKEN");
+    let basic = match (
+        non_empty_env("XMPP_USERNAME"),
+        non_empty_env("XMPP_PASSWORD"),
+    ) {
+        (Some(user), Some(password)) => Some((user.trim().to_string(), password)),
+        (None, None) => None,
+        _ => {
+            return Err(invalid(
+                "XMPP_USERNAME",
+                "XMPP_USERNAME and XMPP_PASSWORD go together",
+            ));
+        }
+    };
+
+    let auth = match (token, basic) {
+        (Some(token), None) => XmppAuth::Bearer(token.trim().to_string()),
+        (None, Some((user, password))) => XmppAuth::Basic(user, password),
+        (Some(_), Some(_)) => {
+            return Err(invalid(
+                "XMPP_TOKEN",
+                "set either XMPP_TOKEN or XMPP_USERNAME and XMPP_PASSWORD, not both",
+            ));
+        }
+        (None, None) => {
+            return Err(invalid(
+                "XMPP_TOKEN",
+                "required with XMPP_BRIDGE_URL (or set XMPP_USERNAME and XMPP_PASSWORD)",
+            ));
+        }
+    };
+
+    Ok(Some(XmppConfig {
+        url: parsed.to_string(),
+        auth,
+    }))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -481,6 +555,7 @@ mod tests {
             update_check: true,
             monitoring: true,
             smtp: None,
+            xmpp: None,
         }
     }
 

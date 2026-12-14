@@ -13,10 +13,11 @@ use super::link_mail::link_email;
 use super::mail::{email, recipients};
 use super::reminder_mail::reminder_email;
 use super::{Facts, LinkEmail, Notice, ReminderEmail, Unsubscribe, post};
-use crate::config::{SmtpConfig, SmtpSecurity};
+use crate::config::{SmtpConfig, SmtpSecurity, XmppAuth, XmppConfig};
 use crate::models::{Channel, ChannelKind};
-use crate::services::Finding;
+use crate::services::notification::destinations::parse_xmpp_recipients;
 use crate::services::probe::classify_http;
+use crate::services::{Finding, xmpp_text};
 
 /// Longest wait for a destination to answer.
 pub const SEND_TIMEOUT: Duration = Duration::from_secs(10);
@@ -46,6 +47,8 @@ pub enum Failure {
     MailUnreachable,
     /// An email destination, and no mail server set on this instance.
     NoMailServer,
+    /// An XMPP destination and no xmpp server set on this instance.
+    NoXmppBridge,
     /// The event or service the message is about no longer exists.
     Gone,
     /// An email to a subscriber waited so long that it would mislead.
@@ -68,6 +71,7 @@ impl Failure {
             Self::MailBusy(status) => with_status("mail_busy", status),
             Self::MailUnreachable => "mail_unreachable".to_string(),
             Self::NoMailServer => "no_mail_server".to_string(),
+            Self::NoXmppBridge => "no_xmpp_bridge".to_string(),
             Self::Expired => "expired".to_string(),
             Self::NoPageAddress => "no_page_address".to_string(),
         }
@@ -99,6 +103,7 @@ impl Failure {
             "gone" => Self::Gone,
             "mail_unreachable" => Self::MailUnreachable,
             "no_mail_server" => Self::NoMailServer,
+            "no_xmpp_bridge" => Self::NoXmppBridge,
             "expired" => Self::Expired,
             "no_page_address" => Self::NoPageAddress,
             _ => return None,
@@ -120,6 +125,7 @@ impl Failure {
             | Self::Gone
             | Self::MailRefused(_)
             | Self::NoMailServer
+            | Self::NoXmppBridge
             | Self::Expired
             | Self::NoPageAddress => true,
             Self::TooManyRequests(_)
@@ -199,12 +205,31 @@ pub trait SubscriberSender {
     ) -> impl Future<Output = Result<(), Failure>> + Send;
 }
 
+async fn send_http(request: reqwest::RequestBuilder) -> Result<(), Failure> {
+    let response = request
+        .send()
+        .await
+        .map_err(|e| Failure::Transport(classify_http(&e.without_url())))?;
+    let status = response.status();
+    if status.is_success() {
+        return Ok(());
+    }
+    if status.is_redirection() {
+        return Err(Failure::Redirected);
+    }
+    if status == StatusCode::TOO_MANY_REQUESTS {
+        return Err(Failure::TooManyRequests(retry_after(&response)));
+    }
+    Err(Failure::Status(status.as_u16()))
+}
+
 /// The clients of the notifications, shared by the background task and the
 /// test button of the settings: HTTP for the tools, SMTP for email when a
 /// mail server is set.
 pub struct Notifier {
     client: reqwest::Client,
     mailer: Option<Mailer>,
+    xmpp: Option<XmppBridge>,
 }
 
 struct Mailer {
@@ -213,7 +238,11 @@ struct Mailer {
 }
 
 impl Notifier {
-    pub fn new(timeout: Duration, smtp: Option<&SmtpConfig>) -> anyhow::Result<Self> {
+    pub fn new(
+        timeout: Duration,
+        smtp: Option<&SmtpConfig>,
+        xmpp: Option<&XmppConfig>,
+    ) -> anyhow::Result<Self> {
         let client = reqwest::Client::builder()
             .timeout(timeout)
             .redirect(reqwest::redirect::Policy::none())
@@ -222,7 +251,12 @@ impl Notifier {
         let mailer = smtp
             .map(|config| Mailer::new(config, timeout))
             .transpose()?;
-        Ok(Self { client, mailer })
+        let xmpp = xmpp.map(XmppBridge::new).transpose()?;
+        Ok(Self {
+            client,
+            mailer,
+            xmpp,
+        })
     }
 
     /// Whether email destinations can be sent: a mail server is set.
@@ -273,6 +307,67 @@ impl Notifier {
             Some(failure) => {
                 let refused = recipients.len() - delivered;
                 tracing::warn!(channel_id = channel.id, refused, failure = %failure.code(), "Email not delivered to every address");
+                Ok(())
+            }
+            None => Ok(()),
+        }
+    }
+
+    pub fn xmpp_ready(&self) -> bool {
+        self.xmpp.is_some()
+    }
+
+    async fn send_xmpp(
+        &self,
+        channel: &Channel,
+        notice: &Notice,
+        facts: &Facts,
+    ) -> Result<(), Failure> {
+        let bridge = self.xmpp.as_ref().ok_or(Failure::NoXmppBridge)?;
+        let recipients =
+            parse_xmpp_recipients(&channel.target).map_err(|_| Failure::Unsupported)?;
+        let text = xmpp_text(notice);
+        let mut first_failure = None;
+        let mut delivered = 0;
+
+        for recipient in &recipients {
+            let body = serde_json::json!({
+                "to": recipient.jid,
+                "type": if recipient.muc { "groupchat" } else { "chat" },
+                "muc": recipient.muc,
+                "body": text,
+                "facts": facts,
+            });
+            let request = self
+                .client
+                .post(bridge.url.as_str())
+                .header(CONTENT_TYPE, "application/json")
+                .body(body.to_string());
+            let request = match &bridge.auth {
+                XmppAuth::Bearer(token) => request.bearer_auth(token),
+                XmppAuth::Basic(user, password) => request.basic_auth(user, Some(password)),
+            };
+            match send_http(request).await {
+                Ok(()) => delivered += 1,
+                Err(failure) => {
+                    if delivered == 0 && is_bridge_wide(failure) {
+                        return Err(failure);
+                    }
+                    first_failure.get_or_insert(failure);
+                }
+            }
+        }
+
+        match first_failure {
+            Some(failure) if delivered == 0 => Err(failure),
+            Some(failure) => {
+                let refused = recipients.len() - delivered;
+                tracing::warn!(
+                    channel_id = channel.id,
+                    refused,
+                    failure = %failure.code(),
+                    "XMPP message not delivered to every address"
+                );
                 Ok(())
             }
             None => Ok(()),
@@ -363,6 +458,9 @@ impl Sender for Notifier {
         if channel.kind == ChannelKind::Email {
             return self.send_mail(channel, notice, facts).await;
         }
+        if channel.kind == ChannelKind::Xmpp {
+            return self.send_xmpp(channel, notice, facts).await;
+        }
         self.post_json(channel, notice, facts).await
     }
 }
@@ -399,6 +497,31 @@ fn classify_smtp(error: &lettre::transport::smtp::Error) -> Failure {
     Failure::MailUnreachable
 }
 
+struct XmppBridge {
+    url: reqwest::Url,
+    auth: XmppAuth,
+}
+
+impl XmppBridge {
+    fn new(config: &XmppConfig) -> anyhow::Result<Self> {
+        let url = reqwest::Url::parse(&config.url)
+            .with_context(|| format!("XMPP_BRIDGE_URL is not a web address: {}", config.url))?;
+        anyhow::ensure!(
+            url.scheme() == "https" && url.host_str().is_some(),
+            "XMPP_BRIDGE_URL must use https: {}",
+            config.url
+        );
+        anyhow::ensure!(
+            url.username().is_empty() && url.password().is_none(),
+            "XMPP_BRIDGE_URL must not carry credentials"
+        );
+        Ok(Self {
+            url,
+            auth: config.auth.clone(),
+        })
+    }
+}
+
 /// `Retry-After` as a number of seconds; a date is not read.
 fn retry_after(response: &reqwest::Response) -> Option<Duration> {
     let seconds = response
@@ -410,6 +533,16 @@ fn retry_after(response: &reqwest::Response) -> Option<Duration> {
         .parse()
         .ok()?;
     Some(Duration::from_secs(seconds))
+}
+
+fn is_bridge_wide(failure: Failure) -> bool {
+    matches!(
+        failure,
+        Failure::Status(401 | 403 | 500..=599)
+            | Failure::TooManyRequests(_)
+            | Failure::Redirected
+            | Failure::Transport(_)
+    )
 }
 
 #[cfg(test)]
@@ -521,7 +654,7 @@ mod tests {
     async fn send_to(kind: ChannelKind, target: String) -> Result<(), Failure> {
         let channel = channel(kind, target);
         let (notice, facts) = test_message(&channel);
-        let notifier = Notifier::new(Duration::from_secs(5), None).unwrap();
+        let notifier = Notifier::new(Duration::from_secs(5), None, None).unwrap();
         notifier.send(&channel, &notice, &facts).await
     }
 
@@ -538,7 +671,7 @@ mod tests {
         let (notice, facts) = test_message(&channel);
         let expected = post(channel.kind, &channel.target, &notice, &facts).unwrap();
 
-        let notifier = Notifier::new(Duration::from_secs(5), None).unwrap();
+        let notifier = Notifier::new(Duration::from_secs(5), None, None).unwrap();
         notifier.send(&channel, &notice, &facts).await.unwrap();
 
         let requests = received.lock().unwrap_or_else(PoisonError::into_inner);
@@ -699,7 +832,7 @@ mod tests {
             credentials: None,
             from: "Statup <status@example.com>".to_string(),
         };
-        let notifier = Notifier::new(Duration::from_secs(5), Some(&smtp)).unwrap();
+        let notifier = Notifier::new(Duration::from_secs(5), Some(&smtp), None).unwrap();
         assert!(notifier.mail_ready());
         notifier
     }
@@ -804,7 +937,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_subscriber_email_needs_a_mail_server() {
-        let notifier = Notifier::new(Duration::from_secs(5), None).unwrap();
+        let notifier = Notifier::new(Duration::from_secs(5), None, None).unwrap();
 
         let failure = subscriber_mail_to(&notifier, "ana@example.com")
             .await
@@ -861,7 +994,7 @@ mod tests {
             credentials: None,
             from: "Statup".to_string(),
         };
-        assert!(Notifier::new(Duration::from_secs(5), Some(&smtp)).is_err());
+        assert!(Notifier::new(Duration::from_secs(5), Some(&smtp), None).is_err());
     }
 
     #[test]

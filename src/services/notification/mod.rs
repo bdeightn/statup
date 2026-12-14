@@ -15,7 +15,7 @@ mod subscribers;
 pub use deliver::{KEEP_HISTORY, page_address, spawn_notifications};
 pub(crate) use deliver::{PAGE_ADDRESS_SETTING, channel_detail};
 pub use destinations::{
-    completed_target, destination_allowed, destination_name_refusal, email_addresses,
+    completed_target, destination_allowed, destination_name_refusal, email_addresses, xmpp_targets,
 };
 pub use format::*;
 pub use link_mail::{LinkEmail, LinkPurpose};

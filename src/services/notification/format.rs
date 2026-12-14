@@ -137,6 +137,7 @@ pub fn post(kind: ChannelKind, target: &str, notice: &Notice, facts: &Facts) -> 
         ChannelKind::Teams => (target.to_string(), teams_body(notice)),
         ChannelKind::Ntfy => return ntfy_post(target, notice),
         ChannelKind::Webhook => (target.to_string(), webhook_body(notice, facts)),
+        ChannelKind::Xmpp => return xmpp_post(target, notice),
         ChannelKind::Email => return None,
     };
     Some(Post { url, body })
@@ -208,6 +209,23 @@ fn slack_body(notice: &Notice) -> Value {
         "unfurl_links": false,
         "unfurl_media": false,
     })
+}
+
+pub fn xmpp_text(notice: &Notice) -> String {
+    let headline = marked(notice, &format!("*{}*", notice.headline));
+    let link = notice
+        .link
+        .as_ref()
+        .map(|link| format!("{}: {}", link.label, link.url));
+    join_lines(
+        [
+            Some(headline),
+            notice.summary.clone(),
+            notice.text.clone(),
+            link,
+        ],
+        "\n",
+    )
 }
 
 fn defuse_mentions(text: &str) -> String {
@@ -343,6 +361,43 @@ fn ntfy_post(target: &str, notice: &Notice) -> Option<Post> {
     Some(Post {
         url: url.to_string(),
         body,
+    })
+}
+
+fn xmpp_post(target: &str, notice: &Notice) -> Option<Post> {
+    let url = reqwest::Url::parse(target).ok()?;
+    let (recipient_kind, jid) = super::destinations::parse_xmpp_target(&url)?;
+
+    let stanza_type = match recipient_kind {
+        super::destinations::XmppRecipientKind::Muc => "groupchat",
+        super::destinations::XmppRecipientKind::Direct => "chat",
+    };
+
+    // XEP-0393 Message Styling uses *bold*, supported by Gajim, Conversations, Dino, Monal, etc.
+    let headline = marked(notice, &format!("*{}*", notice.headline));
+    let link = notice
+        .link
+        .as_ref()
+        .map(|link| format!("{}: {}", link.label, link.url));
+
+    let body_text = join_lines(
+        [
+            Some(headline),
+            notice.summary.clone(),
+            notice.text.clone(),
+            link,
+        ],
+        "\n",
+    );
+
+    Some(Post {
+        url: url.to_string(),
+        body: json!({
+            "to": jid,
+            "type": stanza_type,
+            "muc": recipient_kind == super::destinations::XmppRecipientKind::Muc,
+            "body": body_text,
+        }),
     })
 }
 

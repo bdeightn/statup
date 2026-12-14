@@ -127,7 +127,7 @@ impl TestApp {
             update: update_status(options.latest_release),
             checks: Arc::default(),
             notifier: Arc::new(
-                Notifier::new(Duration::from_secs(5), smtp.as_ref())
+                Notifier::new(Duration::from_secs(5), smtp.as_ref(), None)
                     .expect("failed to build the notifier"),
             ),
         };

@@ -1,7 +1,7 @@
 {# The fields of a destination, on the list to add one and on its own page:
-   the template gives `form`, `email_ready`, `i18n` and the helpers of
-   `DestinationFields`. The address row says what to paste for the chosen
-   tool (notifications.js); without script it keeps the hint of the tool
+   the template gives `form`, `email_ready`, `xmpp_ready`, `i18n` and the
+   helpers of `DestinationFields`. The address row says what to paste for the
+   chosen tool (notifications.js); without script it keeps the hint of the tool
    shown first. The name's example follows the tool too, and an empty ntfy
    address starts with the public server. #}
 <div class="form-grid form-grid-2">
@@ -10,12 +10,25 @@
         <select id="destination-kind" name="kind" class="input" data-custom-select data-fit data-destination-kind
                 {% if self.error_for(Field::Kind).is_some() %}aria-invalid="true" aria-describedby="kind-error"{% endif %}>
             {% for kind in self.kinds() %}
-            {% let unavailable = kind.as_str() == "email" && !email_ready %}
-            <option value="{{ kind.as_str() }}" data-label="{{ i18n.t(kind.target_label_key()) }}" data-placeholder="{{ kind.placeholder() }}" data-name-placeholder="{{ i18n.t(kind.name_placeholder_key()) }}"{% if let Some(prefill) = kind.prefill() %} data-prefill="{{ prefill }}"{% endif %} data-inputmode="{% if kind.as_str() == "email" %}email{% else %}url{% endif %}"{% if form.kind == kind.as_str() %} selected{% endif %}{% if unavailable %} disabled{% endif %}>{{ i18n.t(kind.label_key()) }}{% if unavailable %} ({{ i18n.t("notifications.email_needs_server") }}){% endif %}</option>
+            {% let email_unavailable = kind.as_str() == "email" && !email_ready %}
+            {% let xmpp_unavailable = kind.as_str() == "xmpp" && !xmpp_ready %}
+            {% let unavailable = email_unavailable || xmpp_unavailable %}
+            <option value="{{ kind.as_str() }}"
+                    data-label="{{ i18n.t(kind.target_label_key()) }}"
+                    data-placeholder="{{ kind.placeholder() }}"
+                    data-name-placeholder="{{ i18n.t(kind.name_placeholder_key()) }}"
+                    {% if let Some(prefill) = kind.prefill() %}data-prefill="{{ prefill }}"{% endif %}
+                    data-inputmode="{% if kind.as_str() == "email" || kind.as_str() == "xmpp" %}email{% else %}url{% endif %}"
+                    {% if form.kind == kind.as_str() %}selected{% endif %}
+                    {% if unavailable %}disabled{% endif %}>
+                {{ i18n.t(kind.label_key()) }}{% if email_unavailable %} ({{ i18n.t("notifications.email_needs_server") }}){% elif xmpp_unavailable %} ({{ i18n.t("notifications.xmpp_needs_bridge") }}){% endif %}
+            </option>
             {% endfor %}
         </select>
         {% if let Some(message) = self.error_for(Field::Kind) %}
-        <p id="kind-error" class="field-error" role="alert">{{ message }}{% if form.kind == "email" && !email_ready %} <a class="link" href="{{ crate::docs_url(i18n.locale(), crate::Doc::MailServer) }}">{{ i18n.t("notifications.email_server_link") }}</a>{% endif %}</p>
+        <p id="kind-error" class="field-error" role="alert">
+            {{ message }}{% if form.kind == "email" && !email_ready %} <a class="link" href="{{ crate::docs_url(i18n.locale(), crate::Doc::MailServer) }}">{{ i18n.t("notifications.email_server_link") }}</a>{% endif %}
+        </p>
         {% endif %}
     </div>
     <div class="field">
@@ -31,12 +44,16 @@
 
 <div class="field">
     <label for="destination-target" class="field-label" data-target-label>{{ i18n.t(self.chosen().target_label_key()) }}</label>
-    <input id="destination-target" name="target" type="text" class="input" inputmode="{% if self.chosen().as_str() == "email" %}email{% else %}url{% endif %}" maxlength="2000" required autocomplete="off" spellcheck="false"
+    <input id="destination-target" name="target" type="text" class="input"
+           inputmode="{% if self.chosen().as_str() == "email" || self.chosen().as_str() == "xmpp" %}email{% else %}url{% endif %}"
+           maxlength="2000" required autocomplete="off" spellcheck="false"
            value="{{ form.target }}" placeholder="{{ self.chosen().placeholder() }}"
            aria-describedby="hint-{{ self.chosen().as_str() }}{% if self.error_for(Field::Target).is_some() %} target-error{% endif %}"
            {% if self.error_for(Field::Target).is_some() %}aria-invalid="true" autofocus{% endif %}>
     {% for kind in self.kinds() %}
-    <p id="hint-{{ kind.as_str() }}" class="field-hint" data-hint-for="{{ kind.as_str() }}"{% if form.kind != kind.as_str() %} hidden{% endif %}>{{ i18n.t(kind.hint_key()) }}{% if let Some((doc, label)) = kind.doc() %} <a class="link" href="{{ crate::docs_url(i18n.locale(), **doc) }}">{{ i18n.t(label) }}</a>{% endif %}</p>
+    <p id="hint-{{ kind.as_str() }}" class="field-hint" data-hint-for="{{ kind.as_str() }}"{% if form.kind != kind.as_str() %} hidden{% endif %}>
+        {{ i18n.t(kind.hint_key()) }}{% if let Some((doc, label)) = kind.doc() %} < class="link" href="{{ crate::docs_url(i18n.locale(), **doc) }}">{{ i18n.t(label) }}</a>{% endif %}
+    </p>
     {% endfor %}
     {% if let Some(message) = self.error_for(Field::Target) %}
     <p id="target-error" class="field-error" role="alert">{{ message }}</p>
@@ -47,7 +64,7 @@
     <label for="destination-locale" class="field-label">{{ i18n.t("notifications.locale") }}</label>
     <select id="destination-locale" name="locale" class="input" data-custom-select data-fit>
         {% for language in self.languages() %}
-        <option value="{{ language.code }}"{% if form.locale == language.code %} selected{% endif %}>{{ language.name }}</option>
+        <option value="{{ language.code }}"{% if form.locale == language.code %}selected{% endif %}>{{ language.name }}</option>
         {% endfor %}
     </select>
 </div>
@@ -55,9 +72,9 @@
 <fieldset class="choice-group">
     <legend class="field-label">{{ i18n.t("notifications.receives") }}</legend>
     <div class="destination-boxes">
-        <label class="check-row"><input type="checkbox" name="on_incidents" value="on" class="checkbox"{% if form.on_incidents.is_some() %} checked{% endif %}><span>{{ i18n.t("notifications.box_incidents") }}</span></label>
-        <label class="check-row"><input type="checkbox" name="on_maintenances" value="on" class="checkbox"{% if form.on_maintenances.is_some() %} checked{% endif %}><span>{{ i18n.t("notifications.box_maintenances") }}</span></label>
-        <label class="check-row"><input type="checkbox" name="on_publications" value="on" class="checkbox"{% if form.on_publications.is_some() %} checked{% endif %}><span>{{ i18n.t("notifications.box_publications") }}</span></label>
-        <label class="check-row"><input type="checkbox" name="on_detected" value="on" class="checkbox"{% if form.on_detected.is_some() %} checked{% endif %}><span>{{ i18n.t("notifications.box_detected") }}</span></label>
+        <label class="check-row"><input type="checkbox" name="on_incidents" value="on" class="checkbox"{% if form.on_incidents.is_some() %}checked{% endif %}><span>{{ i18n.t("notifications.box_incidents") }}</span></label>
+        <label class="check-row"><input type="checkbox" name="on_maintenances" value="on" class="checkbox"{% if form.on_maintenances.is_some() %}checked{% endif %}><span>{{ i18n.t("notifications.box_maintenances") }}</span></label>
+        <label class="check-row"><input type="checkbox" name="on_publications" value="on" class="checkbox"{% if form.on_publications.is_some() %}checked{% endif %}><span>{{ i18n.t("notifications.box_publications") }}</span></label>
+        <label class="check-row"><input type="checkbox" name="on_detected" value="on" class="checkbox"{% if form.on_detected.is_some() %}checked{% endif %}><span>{{ i18n.t("notifications.box_detected") }}</span></label>
     </div>
 </fieldset>

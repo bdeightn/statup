@@ -44,6 +44,9 @@ pub fn destination_allowed(kind: ChannelKind, target: &str) -> Result<(), &'stat
     if kind == ChannelKind::Email {
         return email_addresses(target).map(drop);
     }
+    if kind == ChannelKind::Xmpp {
+        return parse_xmpp_recipients(target).map(drop);
+    }
     if target.is_empty() {
         return Err("notifications.target_required");
     }
@@ -91,6 +94,130 @@ pub fn email_addresses(target: &str) -> Result<String, &'static str> {
 fn has_topic(url: &reqwest::Url) -> bool {
     url.path_segments()
         .is_some_and(|mut segments| segments.any(|segment| !segment.is_empty()))
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum XmppRecipientKind {
+    Direct,
+    Muc,
+}
+
+/// Parses an HTTPS XMPP bridge URL ending in a bare JID (`local@domain`),
+/// e.g.:
+/// - `https://xmpp.example.com/muc/alerts@conference.example.com` -> Muc
+/// - `https://xmpp.example.com/chat/karl@example.com` -> Direct
+/// - `https://xmpp.example.com/send/karl@example.com?muc=true` -> Muc
+pub(crate) fn parse_xmpp_target(url: &reqwest::Url) -> Option<(XmppRecipientKind, String)> {
+    let segments: Vec<&str> = url.path_segments()?.filter(|s| !s.is_empty()).collect();
+    let raw_jid = *segments.last()?;
+    let jid = percent_encoding::percent_decode_str(raw_jid)
+        .decode_utf8()
+        .ok()?
+        .into_owned();
+
+    let (local, domain) = jid.split_once('@')?;
+    if local.is_empty()
+        || domain.is_empty()
+        || domain.contains('@')
+        || local.chars().any(char::is_whitespace)
+        || domain.chars().any(char::is_whitespace)
+    {
+        return None;
+    }
+
+    // Detect MUC vs direct user from path segment (`/muc/...`) or query (`?type=groupchat` / `?muc=1`)
+    let prev_segment = segments
+        .len()
+        .checked_sub(2)
+        .and_then(|i| segments.get(i))
+        .copied();
+    let query_is_muc = url.query_pairs().any(|(k, v)| {
+        (k == "muc" && matches!(v.as_ref(), "1" | "true")) || (k == "type" && v == "groupchat")
+    });
+
+    let kind = if prev_segment == Some("muc") || prev_segment == Some("room") || query_is_muc {
+        XmppRecipientKind::Muc
+    } else {
+        XmppRecipientKind::Direct
+    };
+
+    Some((kind, jid))
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct XmppRecipient {
+    pub jid: String,
+    pub muc: bool,
+}
+
+impl XmppRecipient {
+    fn parse(raw: &str) -> Result<Self, &'static str> {
+        let raw = raw.trim();
+        let (candidate, muc) = if let Some(rest) = raw.strip_prefix("muc:") {
+            (rest, true)
+        } else if let Some(rest) = raw.strip_prefix("xmpp:") {
+            match rest.strip_suffix("?join") {
+                Some(room) => (room, true),
+                None => (rest, false),
+            }
+        } else {
+            (raw, false)
+        };
+
+        let jid = candidate.to_lowercase();
+        let Some((node, domain)) = jid.split_once('@') else {
+            return Err("notifications.jid_invalid");
+        };
+        if node.is_empty()
+            || domain.is_empty()
+            || !domain.contains('.')
+            || domain.starts_with('.')
+            || domain.ends_with('.')
+            || domain.contains('@')
+            || domain.contains('/')
+            || jid.chars().any(|c| c.is_whitespace() || c.is_control())
+        {
+            return Err("notifications.jid_invalid");
+        }
+        Ok(Self { jid, muc })
+    }
+
+    fn as_stored(&self) -> String {
+        if self.muc {
+            format!("muc:{}", self.jid)
+        } else {
+            self.jid.clone()
+        }
+    }
+}
+
+/// Parses and validates a comma-, semicolon-, or whitespace-separated list of
+/// XMPP JIDs (`user@example.com` or `muc:room@conference.example.com`).
+pub fn parse_xmpp_recipients(target: &str) -> Result<Vec<XmppRecipient>, &'static str> {
+    let recipients = target
+        .split(|c: char| c == ',' || c == ';' || c.is_whitespace())
+        .filter(|part| !part.is_empty())
+        .map(XmppRecipient::parse)
+        .collect::<Result<Vec<_>, _>>()?;
+    if recipients.is_empty() {
+        return Err("notifications.jids_required");
+    }
+    if recipients.len() > MAX_ADDRESSES {
+        return Err("notifications.addresses_too_many");
+    }
+    Ok(recipients)
+}
+
+/// Validates and normalizes XMPP targets for database storage:
+/// `" OPS@example.com; xmpp:Alerts@conference.example.com?join "`
+/// -> `"ops@example.com, muc:alerts@conference.example.com"`
+pub fn xmpp_targets(target: &str) -> Result<String, &'static str> {
+    let recipients = parse_xmpp_recipients(target)?;
+    Ok(recipients
+        .iter()
+        .map(XmppRecipient::as_stored)
+        .collect::<Vec<_>>()
+        .join(", "))
 }
 
 #[cfg(test)]
