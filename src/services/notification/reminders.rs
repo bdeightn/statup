@@ -83,7 +83,7 @@ mod tests {
     use crate::test_helpers::test_pool;
 
     fn notifier() -> Notifier {
-        Notifier::new(std::time::Duration::from_secs(1), None).unwrap()
+        Notifier::new(std::time::Duration::from_secs(1), None, None).unwrap()
     }
 
     /// An incident whose update, announced by a fresh member, was due

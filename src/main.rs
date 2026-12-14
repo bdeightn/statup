@@ -197,7 +197,7 @@ async fn build_state(config: &Config, pool: DbPool) -> anyhow::Result<AppState> 
         update: Arc::default(),
         checks: Arc::default(),
         notifier: Arc::new(
-            Notifier::new(SEND_TIMEOUT, config.smtp.as_ref())
+            Notifier::new(SEND_TIMEOUT, config.smtp.as_ref(), config.xmpp.as_ref())
                 .context("cannot set up the notifications")?,
         ),
     })

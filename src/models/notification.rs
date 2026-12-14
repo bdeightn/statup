@@ -19,11 +19,12 @@ pub enum ChannelKind {
     Email,
     /// Any other tool that takes a JSON webhook.
     Webhook,
+    Xmpp,
 }
 
 impl ChannelKind {
     /// Every tool, in the order the menu lists them.
-    pub const ALL: [Self; 8] = [
+    pub const ALL: [Self; 9] = [
         Self::Teams,
         Self::Slack,
         Self::GoogleChat,
@@ -32,6 +33,7 @@ impl ChannelKind {
         Self::Ntfy,
         Self::Email,
         Self::Webhook,
+        Self::Xmpp,
     ];
 
     pub fn as_str(self) -> &'static str {
@@ -44,6 +46,7 @@ impl ChannelKind {
             Self::Ntfy => "ntfy",
             Self::Email => "email",
             Self::Webhook => "webhook",
+            Self::Xmpp => "xmpp",
         }
     }
 
@@ -57,6 +60,7 @@ impl ChannelKind {
             Self::Ntfy => "notifications.kind_ntfy",
             Self::Email => "notifications.kind_email",
             Self::Webhook => "notifications.kind_webhook",
+            Self::Xmpp => "notifications.kind_xmpp",
         }
     }
 
@@ -71,6 +75,7 @@ impl ChannelKind {
             Self::Ntfy => "notifications.hint_ntfy",
             Self::Email => "notifications.hint_email",
             Self::Webhook => "notifications.hint_webhook",
+            Self::Xmpp => "notifications.hint_xmpp",
         }
     }
 
@@ -114,6 +119,7 @@ impl ChannelKind {
             Self::Ntfy => "notifications.name_placeholder_ntfy",
             Self::Email => "notifications.name_placeholder_email",
             Self::Webhook => "notifications.name_placeholder_webhook",
+            Self::Xmpp => "notifications.name_placeholder_xmpp",
         }
     }
 
@@ -137,6 +143,7 @@ impl ChannelKind {
             Self::Ntfy => "https://ntfy.sh/statup-example",
             Self::Email => "it@example.com, board@example.com",
             Self::Webhook => "https://…",
+            Self::Xmpp => "alerts@xmpp.example.com, muc:channel@xmpp.example.com",
         }
     }
 

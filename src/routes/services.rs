@@ -167,7 +167,7 @@ impl Pulse {
     fn new(last: Option<LastCheck>, i18n: &I18n) -> Self {
         match last {
             Some(LastCheck::Answered(latency)) => {
-                let ms = latency.as_millis().to_string();
+                let ms = format!("{:.2}", latency.as_secs_f64() * 1000.0);
                 Self {
                     text: Some(i18n.tf("services.check_latency", &[("ms", &ms)])),
                     label: i18n.tf("services.check_aria_latency", &[("ms", &ms)]),

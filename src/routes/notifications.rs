@@ -26,6 +26,7 @@ use crate::repositories::{NewJournalEntry, NotificationRepository, SettingsRepos
 use crate::services::{
     Facts, Failure, Finding, Notice, Origin, PAGE_ADDRESS_SETTING, Sender, Subject, channel_detail,
     completed_target, destination_allowed, destination_name_refusal, email_addresses, page_address,
+    xmpp_targets,
 };
 use crate::state::AppState;
 
@@ -102,10 +103,10 @@ impl DestinationForm {
             return Err((Field::Kind, "notifications.email_unavailable"));
         }
         let target = completed_target(kind, self.target.trim());
-        let target = if kind == ChannelKind::Email {
-            email_addresses(&target)
-        } else {
-            destination_allowed(kind, &target).map(|()| target)
+        let target = match kind {
+            ChannelKind::Email => email_addresses(&target),
+            ChannelKind::Xmpp => xmpp_targets(&target),
+            _ => destination_allowed(kind, &target).map(|()| target),
         };
         Ok((kind, target.map_err(|key| (Field::Target, key))?))
     }
@@ -192,6 +193,7 @@ struct NotificationsTemplate {
     form_error: Option<FieldError>,
     add_open: bool,
     email_ready: bool,
+    xmpp_ready: bool,
     subscribers: SubscribersCard,
     page: PageAddress,
     i18n: I18n,
@@ -207,6 +209,7 @@ struct DestinationTemplate {
     form: DestinationForm,
     form_error: Option<FieldError>,
     email_ready: bool,
+    xmpp_ready: bool,
     i18n: I18n,
 }
 
@@ -229,7 +232,7 @@ trait DestinationFields {
             .map(|error| error.message.as_str())
     }
 
-    fn kinds(&self) -> [ChannelKind; 8] {
+    fn kinds(&self) -> [ChannelKind; 9] {
         ChannelKind::ALL
     }
 
@@ -347,6 +350,7 @@ async fn render_list(
         form_error: page.form_error,
         add_open,
         email_ready: state.notifier.mail_ready(),
+        xmpp_ready: state.notifier.xmpp_ready(),
         subscribers,
         page: address,
         i18n,
@@ -479,6 +483,7 @@ fn failure_text(failure: Failure, i18n: &I18n) -> String {
         Failure::MailBusy(status) => ("notifications.failure_mail_busy", status),
         Failure::MailUnreachable => ("notifications.failure_mail_unreachable", None),
         Failure::NoMailServer => ("notifications.failure_no_mail_server", None),
+        Failure::NoXmppBridge => ("notifications.failure_no_xmpp_bridge", None),
         Failure::Expired => ("notifications.failure_expired", None),
         Failure::NoPageAddress => ("notifications.failure_no_page_address", None),
     };
@@ -608,6 +613,7 @@ async fn render_edit(
         form,
         form_error,
         email_ready: state.notifier.mail_ready(),
+        xmpp_ready: state.notifier.xmpp_ready(),
         i18n,
     })?))
 }

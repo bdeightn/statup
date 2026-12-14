@@ -1106,7 +1106,7 @@ fn notifier_for(sink: &MailSink) -> Arc<Notifier> {
         credentials: None,
         from: "Statup <statup@status.test>".into(),
     };
-    Arc::new(Notifier::new(std::time::Duration::from_secs(5), Some(&smtp)).unwrap())
+    Arc::new(Notifier::new(std::time::Duration::from_secs(5), Some(&smtp), None).unwrap())
 }
 
 impl Fixture {
